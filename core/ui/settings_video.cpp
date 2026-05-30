@@ -24,7 +24,8 @@ enum RenderAPI {
 	OpenGL,
 	Vulkan,
 	DirectX9,
-	DirectX11
+	DirectX11,
+	Metal
 };
 
 void gui_settings_video()
@@ -62,6 +63,14 @@ void gui_settings_video()
 		renderApi = DirectX11;
 		perPixel = true;
 		break;
+	case RenderType::Metal:
+		renderApi = Metal;
+		perPixel = false;
+		break;
+	case RenderType::Metal_OIT:
+		renderApi = Metal;
+		perPixel = true;
+		break;
 	}
 
 	constexpr int apiCount = 0
@@ -75,6 +84,9 @@ void gui_settings_video()
 			+ 1
 		#endif
 		#ifdef USE_DX11
+			+ 1
+		#endif
+		#ifdef USE_METAL
 			+ 1
 		#endif
 			;
@@ -109,6 +121,17 @@ void gui_settings_video()
 #ifdef USE_DX11
 			ImGui::RadioButton("DirectX 11", &renderApi, DirectX11);
 			ImGui::NextColumn();
+#endif
+#ifdef USE_METAL
+			{
+				// Naomi2 vertex shading isn't implemented for Metal yet
+				// (Initial D, Wave Runner, Club Kart and friends). Disable
+				// the option so users don't pick it for those titles —
+				// matches the DX9 gating above.
+				DisabledScope _(settings.platform.isNaomi2());
+				ImGui::RadioButton("Metal", &renderApi, Metal);
+				ImGui::NextColumn();
+			}
 #endif
 			ImGui::Columns(1, nullptr, false);
     	}
@@ -431,6 +454,9 @@ void gui_settings_video()
     	break;
     case DirectX11:
     	config::RendererType = perPixel ? RenderType::DirectX11_OIT : RenderType::DirectX11;
+    	break;
+    case Metal:
+    	config::RendererType = perPixel ? RenderType::Metal_OIT : RenderType::Metal;
     	break;
     }
 }

@@ -20,3 +20,12 @@ core/deps/glslang/
 .cache/
 compile_commands.json
 CMakeUserPresets.json
+
+build-metal/
+
+# Golden-frame harness transient artifacts
+tools/goldens/*/.pending/
+tools/sweep-*/
+tools/__pycache__/
+MK-51000_vmu_save_*.bin
+vmu_save_*.bin

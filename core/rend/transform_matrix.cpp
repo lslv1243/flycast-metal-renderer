@@ -87,7 +87,7 @@ void TransformMatrix::CalcMatrices(const rend_context *renderingContext, int wid
 {
 	const int flipY = directx ? -1 : 1;
 
-	glm::vec2 renderViewport = { width == 0 ? settings.display.width : width, height == 0 ? settings.display.height : height };
+	this->renderViewport = { width == 0 ? settings.display.width : width, height == 0 ? settings.display.height : height };
 	glm::vec2 dcViewport;
 	this->renderingContext = renderingContext;
 
@@ -151,7 +151,7 @@ Rect TransformMatrix::getBaseScissor() const
 	{
 		return Rect{
 			glm::ivec2(0, 0),
-			glm::ivec2(renderingContext->framebufferWidth, renderingContext->framebufferHeight)
+			glm::ivec2(renderViewport.x, renderViewport.y)
 		};
 	}
 

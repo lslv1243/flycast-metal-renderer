@@ -413,7 +413,9 @@ public:
 #else
 	RendererOption() : Option<RenderType>("pvr.rend",
 #endif
-#if defined(USE_DX11)
+#if defined(USE_METAL) && defined(__APPLE__)
+			RenderType::Metal
+#elif defined(USE_DX11)
 			RenderType::DirectX11
 #elif defined(USE_DX9)
 			RenderType::DirectX9

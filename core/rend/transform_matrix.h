@@ -80,6 +80,7 @@ private:
 
 	glm::mat4 normalMatrix;
 	glm::mat4 viewportMatrix;
+	glm::vec2 renderViewport{};
 };
 
 void getPvrFramebufferSize(const rend_context& rendCtx, int& width, int& height);

@@ -27,6 +27,7 @@
 #include "imgui_driver.h"
 #include "profiler/fc_profiler.h"
 #include "oslib/i18n.h"
+#include <unistd.h>          // _exit() for FLYCAST_DUMP_STATE_AT
 
 #include <chrono>
 #include <thread>
@@ -35,12 +36,76 @@ static bool mainui_enabled;
 u32 MainFrameCount;
 static bool forceReinit;
 
+// Golden-frame harness: FLYCAST_DUMP_STATE_AT=N@path. At main-thread frame N,
+// stop the emu cleanly (settles SH4 at instruction boundary), dc_savestate to
+// the requested path, then exit. Running this from the main thread — not the
+// render hook in Renderer_if — is the difference between a valid state and
+// "SH4 exception when blocked" on reload, because emu.stop() blocks until the
+// SH4 reaches a quiescent point.
+static void maybeHarnessDumpState()
+{
+	static int dumpAt = -1;
+	static std::string dumpPath;
+	static bool fired = false;
+	if (dumpAt < 0 && !fired) {
+		const char *s = getenv("FLYCAST_DUMP_STATE_AT");
+		if (s != nullptr) {
+			const char *at = strchr(s, '@');
+			if (at != nullptr) {
+				dumpAt = atoi(s);
+				dumpPath = at + 1;
+			} else {
+				dumpAt = 0;
+			}
+		} else {
+			dumpAt = 0;
+		}
+	}
+	if (fired || dumpAt <= 0 || dumpPath.empty()) return;
+	if ((int)MainFrameCount < dumpAt) return;
+
+	// Use gui_saveState() — the same path the user's "Save State" button
+	// uses — so all the GUI-side state quiescing (gui mutex, emu.stop +
+	// restart) happens. Calling dc_savestate directly was producing
+	// states that deserialize OK but immediately throw "SH4 exception
+	// when blocked" on reload; the GUI wrapper is doing something we
+	// haven't reverse-engineered.
+	constexpr int kHarnessSlot = 99;
+	int prevSlot = config::SavestateSlot;
+	config::SavestateSlot.set(kHarnessSlot);
+	gui_saveState(true /*stopRestart*/, false /*inRam*/);
+	config::SavestateSlot.set(prevSlot);
+	std::string src = hostfs::getSavestatePath(kHarnessSlot, false);
+	FILE *sfp = std::fopen(src.c_str(), "rb");
+	FILE *dfp = sfp ? std::fopen(dumpPath.c_str(), "wb") : nullptr;
+	if (sfp && dfp) {
+		char buf[64 * 1024];
+		size_t n;
+		while ((n = std::fread(buf, 1, sizeof(buf), sfp)) > 0)
+			std::fwrite(buf, 1, n, dfp);
+		NOTICE_LOG(COMMON, "[harness] dumped state to %s at main-frame %u",
+				dumpPath.c_str(), MainFrameCount);
+	} else {
+		WARN_LOG(COMMON, "[harness] failed to copy slot %d -> %s",
+				kHarnessSlot, dumpPath.c_str());
+	}
+	if (sfp) std::fclose(sfp);
+	if (dfp) std::fclose(dfp);
+	fired = true;
+	// Hard-exit; we're done. _exit skips destructor chains that would race
+	// with whatever the emu thread is still holding.
+	std::fflush(nullptr);
+	_exit(0);
+}
+
 bool mainui_rend_frame()
 {
 	FC_PROFILE_SCOPE;
 
 	os_DoEvents();
 	os_UpdateInputState();
+
+	maybeHarnessDumpState();
 
 	if (gui_is_open())
 	{
@@ -119,8 +184,8 @@ void mainui_loop(bool forceStart)
 		if (config::RendererType != currentRenderer || forceReinit)
 		{
 			mainui_term();
-			int prevApi = isOpenGL(currentRenderer) ? 0 : isVulkan(currentRenderer) ? 1 : currentRenderer == RenderType::DirectX9 ? 2 : 3;
-			int newApi = isOpenGL(config::RendererType) ? 0 : isVulkan(config::RendererType) ? 1 : config::RendererType == RenderType::DirectX9 ? 2 : 3;
+			int prevApi = isOpenGL(currentRenderer) ? 0 : isVulkan(currentRenderer) ? 1 : currentRenderer == RenderType::DirectX9 ? 2 : isMetal(currentRenderer) ? 4 : 3;
+			int newApi = isOpenGL(config::RendererType) ? 0 : isVulkan(config::RendererType) ? 1 : config::RendererType == RenderType::DirectX9 ? 2 : isMetal(config::RendererType) ? 4 : 3;
 			if (newApi != prevApi || forceReinit)
 			{
 				try {

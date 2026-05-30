@@ -1077,8 +1077,14 @@ static bool systemdir_selected_callback(bool cancelled, std::string selection)
 	if (config::open())
 	{
 		config::Settings::instance().load(false);
-		// Make sure the renderer type doesn't change mid-flight
+		// Make sure the renderer type doesn't change mid-flight. On
+		// macOS with USE_METAL the native default is Metal; elsewhere
+		// fall back to OpenGL (the historical default).
+#if defined(USE_METAL) && defined(__APPLE__)
+		config::RendererType = RenderType::Metal;
+#else
 		config::RendererType = RenderType::OpenGL;
+#endif
 		gui_setState(GuiState::Main);
 		if (config::ContentPath.get().empty())
 		{

@@ -37,7 +37,10 @@ int flycast_init(int argc, char* argv[]);
 void flycast_term();
 void dc_exit();
 void dc_savestate(int index = 0, const u8 *pngData = nullptr, u32 pngSize = 0);
-void dc_loadstate(int index = 0);
+// If overridePath is non-empty, that file is loaded directly (used by the
+// golden-frame harness's `-state <file>` CLI flag, so the user's slot-0
+// save state is not overwritten) and `index` is ignored.
+void dc_loadstate(int index = 0, const std::string& overridePath = "");
 time_t dc_getStateCreationDate(int index);
 void dc_getStateScreenshot(int index, std::vector<u8>& pngData);
 bool dc_savestateAllowed();

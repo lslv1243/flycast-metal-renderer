@@ -47,6 +47,13 @@ else()
 	project(flycast)
 endif()
 
+# Some Ninja configurations need OBJC/OBJCXX in the project() languages list
+# to populate CMAKE_OBJC_COMPILE_OBJECT before subdirectories are added.
+if(APPLE)
+	enable_language(OBJC)
+	enable_language(OBJCXX)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(CMAKE_SYSTEM_NAME MATCHES "NetBSD|Haiku" OR NINTENDO_SWITCH)
@@ -86,6 +93,15 @@ option(USE_OPENMP "Use OpenMP if available" ON)
 option(USE_VULKAN "Build with Vulkan support" ON)
 option(USE_DX9 "Build with Direct3D 9 support" ON)
 option(USE_DX11 "Build with Direct3D 11 support" ON)
+option(USE_METAL "Build with native Apple Metal renderer (macOS/iOS)" OFF)
+if(APPLE AND NOT USE_METAL)
+	# Default to ON on Apple platforms.
+	set(USE_METAL ON CACHE BOOL "Build with native Apple Metal renderer (macOS/iOS)" FORCE)
+endif()
+if(USE_METAL AND NOT APPLE)
+	message(WARNING "USE_METAL requested but not building for an Apple platform — disabling.")
+	set(USE_METAL OFF CACHE BOOL "" FORCE)
+endif()
 option(LIBRETRO "Build libretro core" OFF)
 option(USE_OPENGL "Use OpenGL API" ON)
 option(USE_VIDEOCORE "RPI: use the legacy Broadcom GLES libraries" OFF)
@@ -448,7 +464,7 @@ option(BUILD_SHARED_LIBS "Build shared library" OFF)
 add_subdirectory(core/deps/glm)
 target_link_libraries(${PROJECT_NAME} PRIVATE glm::glm)
 
-if(USE_VULKAN)
+if(USE_VULKAN OR USE_METAL)
 	if(USE_HOST_GLSLANG)
 		find_package(glslang REQUIRED)
 	else()
@@ -1192,6 +1208,78 @@ if(USE_VULKAN)
 	endif()
 endif()
 
+if(USE_METAL)
+	# OBJC/OBJCXX already enabled at top-level project() on APPLE.
+	target_compile_definitions(${PROJECT_NAME} PRIVATE USE_METAL HAVE_METAL)
+
+	find_library(METAL_FRAMEWORK Metal)
+	find_library(METALKIT_FRAMEWORK MetalKit)
+	find_library(FOUNDATION_FRAMEWORK Foundation)
+	find_library(QUARTZCORE_FRAMEWORK QuartzCore)
+	target_link_libraries(${PROJECT_NAME} PRIVATE
+			${METAL_FRAMEWORK}
+			${METALKIT_FRAMEWORK}
+			${FOUNDATION_FRAMEWORK}
+			${QUARTZCORE_FRAMEWORK})
+
+	# SPIRV-Cross for runtime GLSL→SPIR-V→MSL translation. We only need the
+	# core C++ library + the MSL backend.
+	set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_GLSL ON CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_MSL ON CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
+	add_subdirectory(core/deps/SPIRV-Cross EXCLUDE_FROM_ALL)
+	target_link_libraries(${PROJECT_NAME} PRIVATE
+			spirv-cross-core
+			spirv-cross-msl
+			spirv-cross-glsl)
+
+	target_sources(${PROJECT_NAME} PRIVATE
+			core/rend/metal/metal_context.h
+			core/rend/metal/metal_context.mm
+			core/rend/metal/metal_renderer.h
+			core/rend/metal/metal_renderer.mm
+			core/rend/metal/metal_driver.h
+			core/rend/metal/metal_driver.mm
+			core/rend/metal/metal_buffer.h
+			core/rend/metal/metal_buffer.mm
+			core/rend/metal/metal_pipeline.h
+			core/rend/metal/metal_pipeline.mm
+			core/rend/metal/metal_texture.h
+			core/rend/metal/metal_texture.mm
+			core/rend/metal/metal_drawer.h
+			core/rend/metal/metal_drawer.mm
+			core/rend/metal/metal_shader_compiler.h
+			core/rend/metal/metal_shader_compiler.cpp
+			core/rend/metal/metal_oit_buffer.h
+			core/rend/metal/metal_oit_buffer.mm
+			core/deps/imgui/backends/imgui_impl_metal.h
+			core/deps/imgui/backends/imgui_impl_metal.mm)
+
+	# ARC for the Objective-C++ sources keeps the surface area small.
+	# Disable the project precompiled-header for these files because the PCH
+	# is built without ARC and Clang refuses to mix ARC/no-ARC across PCH.
+	set_source_files_properties(
+			core/rend/metal/metal_context.mm
+			core/rend/metal/metal_renderer.mm
+			core/rend/metal/metal_driver.mm
+			core/rend/metal/metal_buffer.mm
+			core/rend/metal/metal_pipeline.mm
+			core/rend/metal/metal_texture.mm
+			core/rend/metal/metal_drawer.mm
+			core/rend/metal/metal_oit_buffer.mm
+			core/deps/imgui/backends/imgui_impl_metal.mm
+			PROPERTIES
+				COMPILE_FLAGS "-fobjc-arc"
+				SKIP_PRECOMPILE_HEADERS ON)
+endif()
+
 if(WIN32 AND USE_DX9 AND NOT LIBRETRO AND NOT WINDOWS_STORE AND ("x86" IN_LIST ARCHITECTURE OR "x86_64" IN_LIST ARCHITECTURE))
 	set(REND_DX9_FILES
 		core/rend/dx9/d3d_overlay.h
@@ -1553,9 +1641,11 @@ if(NOT LIBRETRO)
 				${IOSURFACE_LIBRARY}
 				${MULTITOUCH_SUPPORT_LIBRARY})
 
-			add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-				COMMAND ${CMAKE_COMMAND} -E copy "$ENV{VULKAN_SDK}/lib/libMoltenVK.dylib"
-				$<TARGET_FILE_DIR:flycast>/../Frameworks/libvulkan.dylib)
+			if(USE_VULKAN AND EXISTS "$ENV{VULKAN_SDK}/lib/libMoltenVK.dylib")
+				add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+					COMMAND ${CMAKE_COMMAND} -E copy "$ENV{VULKAN_SDK}/lib/libMoltenVK.dylib"
+					$<TARGET_FILE_DIR:flycast>/../Frameworks/libvulkan.dylib)
+			endif()
 		endif()
 	elseif(UNIX)
 		if(NOT BUILD_TESTING)

@@ -261,7 +261,7 @@ fail:
 	// delete failed savestate?
 }
 
-void dc_loadstate(int index)
+void dc_loadstate(int index, const std::string& overridePath)
 {
 	if (!dc_savestateAllowed() || settings.raHardcoreMode)
 		return;
@@ -269,6 +269,16 @@ void dc_loadstate(int index)
 
 	hostfs::File *f = nullptr;
 	std::string filename = "";
+	if (!overridePath.empty())
+	{
+		// Golden-frame harness: read the file the user supplied directly,
+		// without touching the slot-based savestate path. Goes through
+		// stdio because the user's file isn't necessarily under flycast's
+		// data dir, and hostfs::storage's path resolution would fight us.
+		filename = overridePath;
+		f = new hostfs::StdFile(std::fopen(overridePath.c_str(), "rb"));
+	}
+	else
 #ifdef HAS_FMEMOPEN
 	if (index == -2)
 	{
@@ -361,6 +371,11 @@ void dc_loadstate(int index)
 		if (deser.size() != total_size)
 			// Note: this isn't true for RA savestates
 			WARN_LOG(SAVESTATE, "Savestate size %d but only %d bytes used", total_size, (int)deser.size());
+		// Reset the golden-frame post-load frame counter so
+		// FLYCAST_CAPTURE_AFTER_LOAD=N can wait until N post-load frames
+		// before capturing. Defined in emulator.cpp.
+		extern int flycast_framesSinceStateLoad;
+		flycast_framesSinceStateLoad = 0;
 	} catch (const Deserializer::Exception& e) {
 		ERROR_LOG(SAVESTATE, "%s", e.what());
 		os_notify(i18n::T("Failed to load state"), 5000, e.what());

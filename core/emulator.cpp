@@ -43,6 +43,10 @@
 #include "hw/pvr/pvr.h"
 #include "profiler/fc_profiler.h"
 #include "oslib/storage.h"
+#include "oslib/oslib.h"      // hostfs::getSavestatePath for -state harness
+#include <filesystem>         // copy_file for -state CLI flag
+#include <fcntl.h>
+#include <unistd.h>
 #include "wsi/context.h"
 #include <chrono>
 #ifndef LIBRETRO
@@ -54,6 +58,13 @@
 
 settings_t settings;
 constexpr char const *BIOS_TITLE = "Dreamcast BIOS";
+
+// Golden-frame harness state. Set by `-state <file>` in cl.cpp; if non-empty,
+// emulator boot copies it over slot-0's savestate path and triggers a load.
+// Set by dc_loadstate() so the renderer-agnostic capture hook in
+// Renderer_if.cpp can wait until N frames post-load before snapping.
+std::string flycast_stateOverridePath;
+int flycast_framesSinceStateLoad = -1;        // <0: no load yet
 
 static void loadSpecialSettings()
 {
@@ -675,7 +686,41 @@ void Emulator::loadGame(const char *path, LoadProgress *progress)
 			if (config::GGPOEnable)
 				dc_loadstate(-1);
 			else if (config::AutoLoadState && !NaomiNetworkSupported() && !settings.naomi.multiboard)
-				dc_loadstate(config::SavestateSlot);
+			{
+				if (!flycast_stateOverridePath.empty())
+				{
+					// Golden-frame harness `-state <file>`: copy the user-
+					// supplied state into slot 99 (unlikely to collide with
+					// the user's own slots) and load via the standard slot
+					// machinery. Going through dc_loadstate's overridePath
+					// branch directly was triggering "SH4 exception when
+					// blocked" — something in hostfs::storage()'s open path
+					// matters beyond just opening the file.
+					constexpr int kHarnessSlot = 99;
+					std::string dst = hostfs::getSavestatePath(kHarnessSlot, true);
+					std::error_code ec;
+					std::filesystem::copy_file(flycast_stateOverridePath, dst,
+							std::filesystem::copy_options::overwrite_existing, ec);
+					if (ec) {
+						WARN_LOG(COMMON, "Failed to copy -state file %s -> %s: %s",
+								flycast_stateOverridePath.c_str(), dst.c_str(),
+								ec.message().c_str());
+					} else {
+						// Force the OS page cache to reflect the copy before
+						// dc_loadstate re-opens the file. Without this the
+						// open path occasionally sees a zero-length view of
+						// the freshly-copied file (deserialize fails with
+						// "Savestate overflow: limit 0").
+						int fd = ::open(dst.c_str(), O_RDONLY);
+						if (fd >= 0) { ::fsync(fd); ::close(fd); }
+						NOTICE_LOG(COMMON, "Loaded -state override %s into slot %d",
+								flycast_stateOverridePath.c_str(), kHarnessSlot);
+					}
+					dc_loadstate(kHarnessSlot);
+				}
+				else
+					dc_loadstate(config::SavestateSlot);
+			}
 #endif
 		}
 

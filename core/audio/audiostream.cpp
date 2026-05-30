@@ -66,6 +66,18 @@ void InitAudio()
 	registerForEvents();
 	TermAudio();
 
+	// Headless / deterministic harness: skip backend entirely so the AICA
+	// push() call is a no-op and the emulator races as fast as the CPU
+	// allows. Even the "null" backend sleep_for's to pace to wall-clock
+	// 44.1 kHz; leaving currentBackend == nullptr makes WriteSample skip
+	// the push() altogether.
+	if (getenv("FLYCAST_HEADLESS") != nullptr
+			|| getenv("FLYCAST_DETERMINISTIC") != nullptr)
+	{
+		INFO_LOG(AUDIO, "Audio disabled by FLYCAST_HEADLESS/FLYCAST_DETERMINISTIC");
+		return;
+	}
+
 	std::string slug = config::AudioBackend;
 	currentBackend = AudioBackend::getBackend(slug);
 	if (currentBackend == nullptr && slug != "auto")

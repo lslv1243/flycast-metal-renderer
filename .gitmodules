@@ -62,3 +62,6 @@
 [submodule "core/deps/freetype"]
 	path = core/deps/freetype
 	url = https://gitlab.freedesktop.org/freetype/freetype.git
+[submodule "core/deps/SPIRV-Cross"]
+	path = core/deps/SPIRV-Cross
+	url = https://github.com/KhronosGroup/SPIRV-Cross.git

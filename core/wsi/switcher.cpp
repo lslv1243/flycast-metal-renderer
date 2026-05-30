@@ -31,11 +31,24 @@
 
 VulkanContext theVulkanContext;
 #endif
+#ifdef USE_METAL
+#include "rend/metal/metal_context.h"
+#endif
 
 GraphicsContext *GraphicsContext::instance;
 
 void initRenderApi(void *window, void *display)
 {
+#ifdef USE_METAL
+	if (isMetal(config::RendererType))
+	{
+		theMetalContext.setWindow(window, display);
+		if (theMetalContext.init())
+			return;
+		WARN_LOG(RENDERER, "Metal init failed. Falling back to Vulkan/OpenGL.");
+		config::RendererType = RenderType::OpenGL;
+	}
+#endif
 #ifdef USE_VULKAN
 	if (isVulkan(config::RendererType))
 	{

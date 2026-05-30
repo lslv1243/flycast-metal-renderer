@@ -12,6 +12,7 @@
 #include "profiler/fc_profiler.h"
 #include "network/ggpo.h"
 
+#include <chrono>
 #include <mutex>
 #include <deque>
 
@@ -215,6 +216,124 @@ private:
 			}
 		}
 
+		// Renderer-agnostic capture hook. FLYCAST_CAPTURE_FRAMES=N captures
+		// the first N frames; FLYCAST_CAPTURE_FRAMES=N@SKIP delays the start
+		// by SKIP frames (needed for slow boot sequences like SA1's REIOS
+		// bootstrap, ~4000 frames). Output: /tmp/flycast-rend-cap-XX.bgra
+		// (full post-present frame via Renderer::GetLastFrame).
+		//
+		// FLYCAST_CAPTURE_AFTER_LOAD=N (golden-frame harness) is the
+		// preferred form when a save state seeds the frame: it starts
+		// counting from the dc_loadstate() call (instead of process start),
+		// so we don't have to guess how long REIOS boot takes. If both env
+		// vars are set, AFTER_LOAD wins.
+		// Used by tools/compare_renderers.sh + tools/check_goldens.sh.
+		extern int flycast_framesSinceStateLoad;
+		static int captureFrameNum = 0;
+		static int captureBudget = -1;
+		static int captureSkip = 0;
+		static bool captureAfterLoad = false;
+		static int captureAfterLoadWait = 0;
+		static bool captureAfterLoadFired = false;
+		if (captureBudget < 0) {
+			const char *afterLoad = getenv("FLYCAST_CAPTURE_AFTER_LOAD");
+			if (afterLoad != nullptr) {
+				captureAfterLoad = true;
+				const char *at = strchr(afterLoad, '@');
+				captureAfterLoadWait = at ? atoi(at + 1) : atoi(afterLoad);
+				captureBudget = at ? atoi(afterLoad) : 1;
+			} else {
+				const char *s = getenv("FLYCAST_CAPTURE_FRAMES");
+				if (s == nullptr) {
+					captureBudget = 0;
+				} else {
+					const char *at = strchr(s, '@');
+					captureBudget = atoi(s);
+					captureSkip = at ? atoi(at + 1) : 0;
+				}
+			}
+		}
+		bool wantCapture;
+		int captureIdx;
+		if (captureAfterLoad) {
+			// Don't fire before dc_loadstate has run (counter < 0) or
+			// before the requested settle period.
+			wantCapture = !captureAfterLoadFired
+					&& flycast_framesSinceStateLoad >= captureAfterLoadWait;
+			captureIdx = captureFrameNum;
+		} else {
+			wantCapture = captureFrameNum >= captureSkip
+					&& captureFrameNum - captureSkip < captureBudget;
+			captureIdx = captureFrameNum - captureSkip;
+		}
+		if (wantCapture) {
+			std::vector<u8> rgb;
+			int w = 0, h = 0;
+			if (renderer->GetLastFrame(rgb, w, h) && w > 0 && h > 0
+					&& !rgb.empty()) {
+				char path[256];
+				snprintf(path, sizeof(path),
+						"/tmp/flycast-rend-cap-%02d.bgra",
+						captureIdx);
+				FILE *f = std::fopen(path, "wb");
+				if (f) {
+					uint32_t hdr[3] = {0x41524742u, (uint32_t)w, (uint32_t)h};
+					std::fwrite(hdr, sizeof(hdr), 1, f);
+					// GetLastFrame returns RGB in some renderers, RGBA in
+					// others. Normalise to BGRA via channel swap.
+					std::vector<u8> bgra(w * h * 4, 0xff);
+					int srcStride = (int)(rgb.size() / (size_t)h);
+					int srcChan = srcStride / w;        // 3 or 4
+					for (int y = 0; y < h; ++y)
+						for (int x = 0; x < w; ++x) {
+							int src = (y * w + x) * srcChan;
+							int dst = (y * w + x) * 4;
+							bgra[dst + 0] = rgb[src + 2];   // B
+							bgra[dst + 1] = rgb[src + 1];   // G
+							bgra[dst + 2] = rgb[src + 0];   // R
+							bgra[dst + 3] = 0xff;
+						}
+					std::fwrite(bgra.data(), bgra.size(), 1, f);
+					std::fclose(f);
+					NOTICE_LOG(RENDERER, "[capture] wrote %s (%dx%d)",
+							path, w, h);
+				}
+				if (captureAfterLoad)
+					captureAfterLoadFired = true;
+			}
+		}
+		++captureFrameNum;
+		if (flycast_framesSinceStateLoad >= 0)
+			++flycast_framesSinceStateLoad;
+
+		// FLYCAST_BENCHMARK=1 forces fast-forward (uncapped emulation
+		// speed) so frame times reflect GPU throughput, not real-time
+		// pacing. Combined with FLYCAST_PERF_MARK this gives the raw
+		// render cost per frame.
+		static int benchMode = -1;
+		if (benchMode < 0) {
+			benchMode = getenv("FLYCAST_BENCHMARK") ? 1 : 0;
+			if (benchMode)
+				settings.input.fastForwardMode = true;
+		}
+
+		// Renderer-agnostic perf marker. FLYCAST_PERF_MARK=N logs every
+		// Nth completed render with the wall-clock time, so external
+		// tools can compute fps from the timestamps without depending on
+		// any single renderer's debug logging cadence.
+		static int perfMark = -1;
+		if (perfMark < 0) {
+			const char *s = getenv("FLYCAST_PERF_MARK");
+			perfMark = s ? atoi(s) : 0;
+		}
+		if (perfMark > 0 && (captureFrameNum % perfMark) == 0) {
+			auto now = std::chrono::steady_clock::now();
+			auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+				now.time_since_epoch()).count();
+			NOTICE_LOG(RENDERER, "[perf] frame %d t=%lld",
+					captureFrameNum, (long long)us);
+		}
+
 		if (!renderToScreen)
 			renderEnd.Set();
 		else if (config::DelayFrameSwapping && fb_w_cur == FB_R_SOF1)
@@ -379,6 +498,8 @@ Renderer* rend_OITVulkan();
 Renderer* rend_DirectX9();
 Renderer* rend_DirectX11();
 Renderer* rend_OITDirectX11();
+Renderer* rend_Metal();
+Renderer* rend_OITMetal();
 
 static void rend_create_renderer()
 {
@@ -417,6 +538,14 @@ static void rend_create_renderer()
 		break;
 	case RenderType::DirectX11_OIT:
 		renderer = rend_OITDirectX11();
+		break;
+#endif
+#ifdef USE_METAL
+	case RenderType::Metal:
+		renderer = rend_Metal();
+		break;
+	case RenderType::Metal_OIT:
+		renderer = rend_OITMetal();
 		break;
 #endif
 	}

@@ -9,6 +9,9 @@
 #if defined(USE_VULKAN)
 #include <SDL_vulkan.h>
 #endif
+#if defined(USE_METAL)
+#include <SDL_metal.h>
+#endif
 #endif
 #include "hw/maple/maple_devs.h"
 #include "sdl_gamepad.h"
@@ -409,6 +412,11 @@ void input_sdl_handle()
 						SDL_GL_GetDrawableSize(window, &settings.display.width, &settings.display.height);
 					else
 #endif
+#ifdef USE_METAL
+					if (isMetal(config::RendererType))
+						SDL_Metal_GetDrawableSize(window, &settings.display.width, &settings.display.height);
+					else
+#endif
 						SDL_GetWindowSize(window, &settings.display.width, &settings.display.height);
 					GraphicsContext::Instance()->resize();
 				}
@@ -718,6 +726,30 @@ bool sdl_recreate_window(u32 flags)
 	flags |= SDL_WINDOW_FULLSCREEN;
 #endif
 
+	// Golden-frame harness overrides. FLYCAST_FORCE_SIZE=WxH pins the window
+	// to W×H and disables HiDPI scaling so Vulkan vs Metal captures end up at
+	// the same drawable resolution. FLYCAST_HEADLESS=1 hides the window so
+	// the runner can capture in CI / background. See tools/compare_renderers.sh.
+	const char *forceSize = getenv("FLYCAST_FORCE_SIZE");
+	if (forceSize != nullptr) {
+		int fw = 0, fh = 0;
+		if (sscanf(forceSize, "%dx%d", &fw, &fh) == 2 && fw > 0 && fh > 0) {
+			windowPos.w = fw;
+			windowPos.h = fh;
+			hdpiScaling = 1.f;
+			// Don't strip SDL_WINDOW_RESIZABLE etc — stripping that flag
+			// triggers an NSTitlebarContainerView setLayer cascade that
+			// crashes on macOS during NSWindow init. The window still
+			// honors the W×H we passed; the user can manually resize but
+			// the harness only ever uses these dims for the captured frame.
+			flags &= ~SDL_WINDOW_ALLOW_HIGHDPI;
+		}
+	}
+	// Note: don't OR SDL_WINDOW_HIDDEN into the create-time flags. On macOS
+	// that triggers an NSTitlebarContainerView KVO cascade that crashes in
+	// observeValueForKeyPath: -> setLayer:. We hide after creation instead.
+	const bool wantHidden = getenv("FLYCAST_HEADLESS") != nullptr;
+
 	window = SDL_CreateWindow("Flycast", windowPos.x, windowPos.y,
 			windowPos.w * hdpiScaling, windowPos.h * hdpiScaling, flags);
 	if (window == nullptr)
@@ -725,6 +757,8 @@ bool sdl_recreate_window(u32 flags)
 		ERROR_LOG(COMMON, "Window creation failed: %s", SDL_GetError());
 		return false;
 	}
+	if (wantHidden)
+		SDL_HideWindow(window);
 	settings.display.width = windowPos.w * hdpiScaling;
 	settings.display.height = windowPos.h * hdpiScaling;
 

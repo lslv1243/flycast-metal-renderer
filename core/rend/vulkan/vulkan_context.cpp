@@ -1371,7 +1371,18 @@ bool VulkanContext::GetLastFrame(std::vector<u8>& data, int& width, int& height)
 	if (!lastFrameView)
 		return false;
 
-	if (width != 0) {
+	// Golden-frame harness: FLYCAST_RAW_CAPTURE=1 returns the raw extent
+	// without aspect-ratio rescaling, so Vulkan and Metal captures end up
+	// at the same dimensions and the diff isn't drowned in resize-blur.
+	static const bool rawCapture = getenv("FLYCAST_RAW_CAPTURE") != nullptr;
+	if (rawCapture)
+	{
+		width = lastFrameExtent.width;
+		height = lastFrameExtent.height;
+		if (config::Rotate90)
+			std::swap(width, height);
+	}
+	else if (width != 0) {
 		height = width / lastFrameAR;
 	}
 	else if (height != 0) {
